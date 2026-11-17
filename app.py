@@ -130,7 +130,7 @@ with st.sidebar:
         st.session_state.refresh_error = None
 
 
-@st.fragment(run_every="5s")
+@st.fragment(run_every="30s")
 def show_runs() -> None:
     session_config = st.session_state.session_config
     if session_config is None:
