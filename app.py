@@ -126,7 +126,7 @@ def show_runs() -> None:
     st.dataframe(
         filtered,
         width="stretch",
-        height=800,
+        height=600,
         hide_index=True,
         column_order=[column for column in filtered.columns if column not in hidden_columns],
         column_config={
