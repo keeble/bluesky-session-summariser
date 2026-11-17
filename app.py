@@ -11,7 +11,7 @@ TILED_URL = "https://tiled.diamond.ac.uk"
 BEAMLINE = "i15-1"
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--instrument-session", default="cm44163-1")
+parser.add_argument("--instrument-session", default="cm44163-5")
 INSTRUMENT_SESSION = parser.parse_args().instrument_session
 
 
