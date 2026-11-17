@@ -1,3 +1,4 @@
+import argparse
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -8,7 +9,10 @@ from tiled.queries import Eq
 
 TILED_URL = "https://tiled.diamond.ac.uk"
 BEAMLINE = "i15-1"
-INSTRUMENT_SESSION = "cy44996-1"
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--instrument-session", default="cm44163-1")
+INSTRUMENT_SESSION = parser.parse_args().instrument_session
 
 
 def load_scans(beamline: str, instrument_session: str) -> pd.DataFrame:
