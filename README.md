@@ -25,4 +25,10 @@ it with `--visit /path/to/visit`, and the beamline with `--beamline`. It writes:
 - `<visit>/processing/outputs/<session>_summary.csv`: per-scan table
 - `<visit>/processing/<session>_outputs.zip`: zip of the `outputs` directory
 
+The report's "beamtime used" figure is an estimate: the time from the first
+run's start to the last run's end, minus any idle gap between runs longer than
+1 hour (change this with `--gap-hours`), plus 1 hour for setup and overheads
+that tiled does not record (`--setup-hours`). It is also shown in 8-hour
+shifts. Hover the tile to see the breakdown and which gaps were excluded.
+
 Both the app and the report read runs through `tiled_runs.load_scans`.

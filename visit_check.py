@@ -279,6 +279,81 @@ def collect_outputs(results: list[ScanResult], dest: Path,
     return counts
 
 
+SHIFT_HOURS = 8
+
+
+@dataclass
+class Beamtime:
+    used_s: float          # sum of the busy blocks + setup allowance
+    runs_s: float          # sum of the busy blocks
+    setup_s: float         # fixed allowance for setup and overheads
+    span_s: float          # last end - first start
+    gaps: list             # [(end of block, start of next block)] longer than the threshold
+    gap_threshold_s: float
+    n_runs: int
+
+
+def estimate_beamtime(runs: dict[int, dict], gap_hours: float = 1.0,
+                      setup_hours: float = 1.0) -> Beamtime | None:
+    """Estimate the beamtime used from the run start/stop times in tiled.
+
+    Starts from (last end - first start) and removes every idle gap between
+    runs that is longer than gap_hours, on the assumption that the beamline
+    was being used for something else then. Shorter gaps (sample changes,
+    setup, centring...) are counted as used. setup_hours is then added once
+    for setup and overheads that tiled does not record. All runs count, centring
+    included. A run with no stop time (e.g. still running) counts as ending
+    at its start.
+    """
+    from datetime import timedelta
+    spans = []
+    for row in runs.values():
+        start = row.get("start_time")
+        if start is None:
+            continue
+        elapsed = to_float(row.get("elapsed time (s)")) or 0.0
+        spans.append((start, start + timedelta(seconds=elapsed)))
+    if not spans:
+        return None
+    spans.sort()
+    threshold = gap_hours * 3600
+    used, gaps = 0.0, []
+    block_start, block_end = spans[0]
+    for start, end in spans[1:]:
+        if (start - block_end).total_seconds() > threshold:
+            used += (block_end - block_start).total_seconds()
+            gaps.append((block_end, start))
+            block_start = start
+        block_end = max(block_end, end)
+    used += (block_end - block_start).total_seconds()
+    span = (block_end - spans[0][0]).total_seconds()
+    setup = setup_hours * 3600
+    return Beamtime(used + setup, used, setup, span, gaps, threshold, len(spans))
+
+
+def fmt_hours(seconds: float) -> str:
+    return f"{seconds / 3600:.1f} h"
+
+
+def fmt_shifts(seconds: float) -> str:
+    return f"{seconds / 3600 / SHIFT_HOURS:.1f} shifts"
+
+
+def describe_beamtime(bt: Beamtime) -> list[str]:
+    """Lines explaining the beamtime estimate (for the console and HTML tooltip)."""
+    lines = [f"{fmt_hours(bt.used_s)} = {fmt_hours(bt.runs_s)} of runs "
+             f"+ {fmt_hours(bt.setup_s)} setup/overheads; "
+             f"1 shift = {SHIFT_HOURS} h",
+             f"first start to last end: {fmt_hours(bt.span_s)} over {bt.n_runs} runs"]
+    if bt.gaps:
+        lines.append(f"excluded {len(bt.gaps)} gap(s) longer than {fmt_hours(bt.gap_threshold_s)}: "
+                     f"{fmt_hours(bt.span_s - bt.runs_s)}")
+        for a, b in bt.gaps:
+            lines.append(f"  {a:%Y-%m-%d %H:%M} to {b:%Y-%m-%d %H:%M} UTC "
+                         f"({fmt_hours((b - a).total_seconds())})")
+    return lines
+
+
 def zip_outputs(outputs: Path, zip_path: Path) -> Path:
     """Zip the outputs directory; entries are stored as outputs/... ."""
     base = zip_path.with_suffix("")
@@ -294,13 +369,19 @@ def write_csv(results: list[ScanResult], out: Path) -> None:
         w.writerows(rows)
 
 
-def print_summary(results: list[ScanResult], centring: list[int] = ()) -> None:
+def print_summary(results: list[ScanResult], centring: list[int] = (),
+                  beamtime: Beamtime | None = None) -> None:
     n_tiled = sum(r.in_tiled for r in results)
     n_rep = sum(r.report_source != "none" for r in results)
     n_done = sum(r.report_status == "completed" for r in results)
     print(f"{len(results)} scans: {n_tiled} in tiled, {n_rep} with reports, {n_done} completed")
     if centring:
         print(f"{len(centring)} centring scans skipped")
+    if beamtime:
+        print(f"beamtime used (estimate): {fmt_hours(beamtime.used_s)} "
+              f"({fmt_shifts(beamtime.used_s)})")
+        for line in describe_beamtime(beamtime):
+            print(f"  {line}")
     bp = [r.bad_pixels_h5 for r in results if r.bad_pixels_h5 is not None]
     if bp:
         print(f"bad pixels: min {min(bp)}, max {max(bp)}, mean {sum(bp)/len(bp):.1f} over {len(bp)} scans")
@@ -406,7 +487,7 @@ def status_pill(text: str, good: bool) -> str:
 
 
 def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
-               beamline: str, centring: list[int] = ()) -> None:
+               beamline: str, centring: list[int] = (), beamtime: Beamtime | None = None) -> None:
     from datetime import datetime
     from html import escape
 
@@ -423,14 +504,26 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
             types.append(r.scan_type)
     colours = {t: TYPE_COLOURS[i % len(TYPE_COLOURS)] for i, t in enumerate(types)}
 
-    def tile(value, label, cls=""):
-        return f'<div class="tile {cls}"><div class="v">{value}</div><div class="l">{escape(label)}</div></div>'
+    def tile(value, label, cls="", title=""):
+        tip = f' title="{escape(title)}"' if title else ""
+        return (f'<div class="tile {cls}"{tip}><div class="v">{value}</div>'
+                f'<div class="l">{escape(label)}</div></div>')
+
+    if beamtime:
+        bt_tile = tile(f'{fmt_hours(beamtime.used_s)} <span class="unit">· '
+                       f'{fmt_shifts(beamtime.used_s)}</span>',
+                       f"beamtime used (est., incl. {fmt_hours(beamtime.setup_s)} setup; "
+                       f"gaps > {fmt_hours(beamtime.gap_threshold_s)} excluded)",
+                       "muted", "\n".join(describe_beamtime(beamtime)))
+    else:
+        bt_tile = tile("—", "beamtime used (est.)", "muted")
 
     tiles = "".join([
         tile(len(catalogued), "data collections in tiled"),
         tile(len(completed), "processed successfully", "good"),
         tile(n_flag_csv, "data collections with issues", "warn" if n_flag_csv else "good"),
         tile(f"{min(bp)}–{max(bp)}" if bp else "—", "bad pixels (range)"),
+        bt_tile,
     ] + ([tile(len(extra), "processing runs not in tiled", "warn")] if extra else []))
     centring_note = (f" · {len(centring)} centring scans not shown" if centring else "")
 
@@ -525,7 +618,7 @@ h1 {{ font-size:24px; margin:0 0 4px }} h2 {{ font-size:17px; margin:0 0 12px }}
 .tiles {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin-top:18px }}
 .tile {{ background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; border-left:4px solid var(--accent) }}
 .tile.good {{ border-left-color:var(--ok) }} .tile.warn {{ border-left-color:var(--bad) }} .tile.muted {{ border-left-color:var(--muted) }}
-.tile .v {{ font-size:26px; font-weight:650; font-variant-numeric:tabular-nums }} .tile .l {{ color:var(--muted); font-size:12.5px }}
+.tile .v {{ font-size:26px; font-weight:650; font-variant-numeric:tabular-nums }} .tile .v .unit {{ font-size:15px; font-weight:500; color:var(--muted) }} .tile .l {{ color:var(--muted); font-size:12.5px }}
 .issue {{ border:1px solid var(--line); border-left:4px solid var(--bad); border-radius:8px; padding:10px 14px; margin-bottom:10px; background:var(--badbg) }}
 .issue.minor {{ border-left-color:var(--muted); background:transparent }}
 .flags {{ margin-top:3px }} .err {{ margin-top:6px; font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; word-break:break-word }}
@@ -621,6 +714,12 @@ def main(argv=None) -> int:
                     help="visit directory (default: /dls/<beamline>/data/<year>/<session>)")
     ap.add_argument("--include-centring", action="store_true",
                     help="also check centring scans (skipped by default)")
+    ap.add_argument("--gap-hours", type=float, default=1.0,
+                    help="idle gaps between runs longer than this are not counted "
+                         "as beamtime used (default: 1)")
+    ap.add_argument("--setup-hours", type=float, default=1.0,
+                    help="added to the beamtime estimate for setup and overheads "
+                         "that tiled does not record (default: 1)")
     ap.add_argument("--no-h5", action="store_true", help="skip reading detector_corrections.h5")
     args = ap.parse_args(argv)
 
@@ -640,14 +739,15 @@ def main(argv=None) -> int:
                                     include_centring=args.include_centring)
     counts = collect_outputs(results, outputs)
     print("copied " + ", ".join(f"{n} -> {outputs / k}" for k, n in counts.items()) + "\n")
-    print_summary(results, centring)
+    beamtime = estimate_beamtime(runs, args.gap_hours, args.setup_hours)
+    print_summary(results, centring, beamtime)
 
     summary_csv = outputs / f"{session}_summary.csv"
     html = outputs / f"{session}_report.html"
     if results:
         write_csv(results, summary_csv)
         print(f"\nwrote {summary_csv}")
-    write_html(results, html, visit, session, args.beamline, centring)
+    write_html(results, html, visit, session, args.beamline, centring, beamtime)
     print(f"wrote {html}")
     zip_path = zip_outputs(outputs, processing / f"{session}_outputs.zip")
     print(f"wrote {zip_path}")
