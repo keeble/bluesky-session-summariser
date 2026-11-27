@@ -1,102 +1,16 @@
 import argparse
 from datetime import datetime, timezone
 
-import pandas as pd
 import streamlit as st
-from tiled.client import from_uri
-from tiled.queries import Eq
+
+from tiled_runs import load_scans
 
 
-TILED_URL = "https://tiled.diamond.ac.uk"
 BEAMLINE = "i15-1"
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--instrument-session", default="cm44163-5")
 INSTRUMENT_SESSION = parser.parse_args().instrument_session
-
-
-def load_scans(beamline: str, instrument_session: str) -> pd.DataFrame:
-    session_prefix = instrument_session.split("-", maxsplit=1)[0]
-    if len(session_prefix) < 3:
-        raise ValueError("Enter an instrument session such as cy44996-1.")
-
-    proposal_code = session_prefix[:2]
-    proposal_number = session_prefix[2:]
-    client = from_uri(uri=TILED_URL, include_data_sources=True)
-    session = client[
-        f"/{beamline}/{proposal_code}{proposal_number}/{instrument_session}"
-    ]
-    results = (
-        session.search(Eq("start.instrument", beamline))
-        .search(Eq("start.instrument_session", instrument_session))
-    )
-
-    rows = []
-    for _, thing in results.items().page_size(300):
-        run_metadata = thing.metadata
-        start = run_metadata.get("start") or {}
-        stop = run_metadata.get("stop") or {}
-        scan_id = start.get("scan_id")
-        if scan_id is None:
-            continue
-
-        sample_info = start.get("sample_info") or {}
-        sample_data = sample_info.get("data") or {}
-        experiment_data = (
-            (start.get("experiment_definition") or {}).get("data") or {}
-        )
-        start_timestamp = start.get("time")
-        stop_timestamp = stop.get("time")
-        start_time = (
-            datetime.fromtimestamp(round(start_timestamp), tz=timezone.utc)
-            if start_timestamp is not None
-            else None
-        )
-        elapsed_time = (
-            round(stop_timestamp - start_timestamp)
-            if stop_timestamp is not None and start_timestamp is not None
-            else None
-        )
-
-        rows.append(
-            {
-                "scan_id": scan_id,
-                "start_time": start_time,
-                "uuid": start.get("uid"),
-                "sample_name": sample_info.get("name"),
-                "composition": sample_data.get("composition"),
-                "density": sample_data.get("density"),
-                "packing_fraction": sample_data.get("packing_fraction"),
-                "capillary": sample_data.get("capillary"),
-                "qmax": experiment_data.get("q_max"),
-                "time_per_pdf": experiment_data.get("time_per_pdf"),
-                "elapsed time (s)": elapsed_time,
-                "plan_name": start.get("plan_name"),
-                "scan_type": start.get("scan_type"),
-                "exit_status": stop.get("exit_status"),
-            }
-        )
-
-    columns = [
-        "scan_id",
-        "start_time",
-        "uuid",
-        "sample_name",
-        "composition",
-        "density",
-        "packing_fraction",
-        "capillary",
-        "qmax",
-        "time_per_pdf",
-        "elapsed time (s)",
-        "plan_name",
-        "scan_type",
-        "exit_status",
-    ]
-    frame = pd.DataFrame(rows, columns=columns)
-    if frame["scan_id"].duplicated().any():
-        raise ValueError("Tiled returned duplicate scan IDs for this session.")
-    return frame.set_index("scan_id")
 
 
 st.set_page_config(page_title="Bluesky Run Explorer", layout="wide")
