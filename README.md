@@ -32,3 +32,16 @@ that tiled does not record (`--setup-hours`). It is also shown in 8-hour
 shifts. Hover the tile to see the breakdown and which gaps were excluded.
 
 Both the app and the report read runs through `tiled_runs.load_scans`.
+
+## Puck report
+
+List the pucks, samples and experiment plans of a session from the Diamond
+GraphQL API:
+
+```sh
+GRAPH_COOKIE='<Cookie header from a logged-in browser>' python puck_report.py cy12345-1
+```
+
+Without `GRAPH_COOKIE` it asks for the cookie (input hidden). It prints one
+table per puck (position, sample, parent experiment plans), then a "samples
+with issues" table: samples not in any puck, with no experiment plans, or both.
