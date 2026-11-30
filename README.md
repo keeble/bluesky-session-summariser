@@ -62,4 +62,5 @@ attempted (runs, but none ended with success) or missing (no runs).
 Alignment runs (sample centring) are left out entirely. It also lists
 unplanned runs (IDs that match no planned experiment) and auxiliary runs (no
 IDs: backgrounds, standards...). The exit code is 1 if anything is not
-collected.
+collected. It is 2, with a short message, if tiled has no runs for the
+session (wrong session or beamline, nothing collected yet, or no access).

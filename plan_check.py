@@ -27,6 +27,9 @@ Usage:
 
 Authentication for GraphQL uses the Cookie header from a logged-in browser
 session: set GRAPH_COOKIE, or paste it when asked (the input is hidden).
+Exit status: 0 if every planned experiment was collected, 1 if any was
+not, 2 if the session could not be checked (e.g. it has no runs in tiled).
+
 Output is coloured when written to a terminal; use --no-colour (or set
 NO_COLOR) to turn it off.
 """
@@ -42,7 +45,7 @@ from getpass import getpass
 
 from puck_report import (container_label, fetch_all, parse_session, position_key,
                          set_colour, style, table)
-from tiled_runs import load_scans
+from tiled_runs import SessionNotInTiled, load_scans
 
 PLANS_QUERY = """
 query ($sessions: [InstrumentSessionInput!]!, $first: Int, $after: String) {
@@ -291,10 +294,15 @@ def main(argv=None) -> int:
         session = parse_session(code)
     except ValueError as exc:
         ap.error(str(exc))
+    # Tiled first, so nobody pastes a cookie for a session with no runs
+    try:
+        runs = read_runs(args.beamline, code)
+    except SessionNotInTiled as exc:
+        print(style(f"❌ {exc}", "red"), file=sys.stderr)
+        return 2
     cookie = os.environ.get("GRAPH_COOKIE") or getpass("Paste the Cookie header: ")
 
     plans = fetch_all(PLANS_QUERY, session, cookie)
-    runs = read_runs(args.beamline, code)
     return print_report(code, plans, runs)
 
 
