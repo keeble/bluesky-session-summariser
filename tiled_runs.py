@@ -14,6 +14,10 @@ from tiled.queries import Eq
 TILED_URL = "https://tiled.diamond.ac.uk"
 
 
+class SessionNotInTiled(LookupError):
+    """Tiled has no entry for the instrument session."""
+
+
 def load_scans(beamline: str, instrument_session: str) -> pd.DataFrame:
     session_prefix = instrument_session.split("-", maxsplit=1)[0]
     if len(session_prefix) < 3:
@@ -22,9 +26,16 @@ def load_scans(beamline: str, instrument_session: str) -> pd.DataFrame:
     proposal_code = session_prefix[:2]
     proposal_number = session_prefix[2:]
     client = from_uri(uri=TILED_URL, include_data_sources=True)
-    session = client[
-        f"/{beamline}/{proposal_code}{proposal_number}/{instrument_session}"
-    ]
+    path = f"/{beamline}/{proposal_code}{proposal_number}/{instrument_session}"
+    try:
+        session = client[path]
+    except KeyError:
+        raise SessionNotInTiled(
+            f"Tiled has no runs for {instrument_session} on {beamline} "
+            f"({TILED_URL} {path}). Check the session code and beamline: "
+            "either no data has been collected yet, or you do not have "
+            "access to this session."
+        ) from None
     results = (
         session.search(Eq("start.instrument", beamline))
         .search(Eq("start.instrument_session", instrument_session))
