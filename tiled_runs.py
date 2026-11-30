@@ -41,9 +41,8 @@ def load_scans(beamline: str, instrument_session: str) -> pd.DataFrame:
 
         sample_info = start.get("sample_info") or {}
         sample_data = sample_info.get("data") or {}
-        experiment_data = (
-            (start.get("experiment_definition") or {}).get("data") or {}
-        )
+        experiment_definition = start.get("experiment_definition") or {}
+        experiment_data = experiment_definition.get("data") or {}
         start_timestamp = start.get("time")
         stop_timestamp = stop.get("time")
         start_time = (
@@ -63,6 +62,10 @@ def load_scans(beamline: str, instrument_session: str) -> pd.DataFrame:
                 "start_time": start_time,
                 "uuid": start.get("uid"),
                 "sample_name": sample_info.get("name"),
+                # GraphQL IDs; empty for auxiliary runs (backgrounds etc.)
+                "sample_id": sample_info.get("id") or None,
+                "experiment_plan": experiment_definition.get("name"),
+                "experiment_plan_id": experiment_definition.get("id") or None,
                 "composition": sample_data.get("composition"),
                 "density": sample_data.get("density"),
                 "packing_fraction": sample_data.get("packing_fraction"),
@@ -81,6 +84,9 @@ def load_scans(beamline: str, instrument_session: str) -> pd.DataFrame:
         "start_time",
         "uuid",
         "sample_name",
+        "sample_id",
+        "experiment_plan",
+        "experiment_plan_id",
         "composition",
         "density",
         "packing_fraction",
