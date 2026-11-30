@@ -45,3 +45,21 @@ GRAPH_COOKIE='<Cookie header from a logged-in browser>' python puck_report.py cy
 Without `GRAPH_COOKIE` it asks for the cookie (input hidden). It prints one
 table per puck (position, sample, parent experiment plans), then a "samples
 with issues" table: samples not in any puck, with no experiment plans, or both.
+
+## Plan check
+
+After the visit, check that every planned experiment (a sample with an
+experiment plan in GraphQL) has a data collection in tiled:
+
+```sh
+GRAPH_COOKIE='<Cookie header from a logged-in browser>' python plan_check.py cy12345-1
+```
+
+Runs are matched to plans by the GraphQL IDs that bluesky records in each
+run's start document (`sample_info.id`, `experiment_definition.id`). Each
+planned experiment is shown as collected (a successful data collection run),
+attempted (runs, but none ended with success) or missing (no runs).
+Alignment runs (sample centring) are left out entirely. It also lists
+unplanned runs (IDs that match no planned experiment) and auxiliary runs (no
+IDs: backgrounds, standards...). The exit code is 1 if anything is not
+collected.

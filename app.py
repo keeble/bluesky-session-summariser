@@ -122,7 +122,7 @@ def show_runs() -> None:
         filtered = filtered[matching.any(axis=1)]
 
     st.caption(f"Showing {len(filtered)} of {len(scans)} runs")
-    hidden_columns = ["uuid"]
+    hidden_columns = ["uuid", "sample_id", "experiment_plan_id"]
     st.dataframe(
         filtered,
         width="stretch",
