@@ -25,6 +25,9 @@ it with `--visit /path/to/visit`, and the beamline with `--beamline`. It writes:
 - `<visit>/processing/outputs/<session>_summary.csv`: per-scan table
 - `<visit>/processing/<session>_outputs.zip`: zip of the `outputs` directory
 
+To write these somewhere else, pass `--output DIR`; `DIR` then takes the place
+of `<visit>/processing` (e.g. `DIR/outputs/...` and `DIR/<session>_outputs.zip`).
+
 The report's "beamtime used" figure is an estimate: the time from the first
 run's start to the last run's end, minus any idle gap between runs longer than
 1 hour (change this with `--gap-hours`), plus 1 hour for setup and overheads
