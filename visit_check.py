@@ -16,7 +16,7 @@ and flags any disagreement. Report lookup order per scan:
   2. newest <visit>/processed/workflows/i15-1-<scan>/*/report.json
      (failed runs only appear here)
 
-Outputs, all under <visit>/processing:
+Outputs, all under <visit>/processing (or the --output directory):
   outputs/q/i15-1-<scan>_q.xy, outputs/tth/i15-1-<scan>_tth.xy
                                      pattern files of completed scans
   outputs/<session>_report.html      self-contained HTML report
@@ -26,6 +26,7 @@ Outputs, all under <visit>/processing:
 Usage:
     python visit_check.py cy41669-3
     python visit_check.py cy41669-3 --visit /dls/i15-1/data/2026/cy41669-3
+    python visit_check.py cy41669-3 --output ~/reports/cy41669-3
 
 The visit directory defaults to /dls/<beamline>/data/<year>/<session>.
 Requires h5py (only for the bad-pixel count; use --no-h5 to skip).
@@ -721,6 +722,9 @@ def main(argv=None) -> int:
                     help="added to the beamtime estimate for setup and overheads "
                          "that tiled does not record (default: 1)")
     ap.add_argument("--no-h5", action="store_true", help="skip reading detector_corrections.h5")
+    ap.add_argument("--output", type=Path,
+                    help="directory to write outputs/ and the zip into "
+                         "(default: <visit>/processing)")
     args = ap.parse_args(argv)
 
     session = args.session.strip()
@@ -728,7 +732,7 @@ def main(argv=None) -> int:
     if visit is None or not visit.is_dir():
         ap.error(f"visit directory not found for {session}; pass --visit")
     visit = visit.resolve()
-    processing = visit / "processing"
+    processing = (args.output.expanduser() if args.output else visit / "processing").resolve()
     outputs = processing / "outputs"
     print(f"visit: {visit}")
 
