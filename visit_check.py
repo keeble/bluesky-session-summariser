@@ -20,6 +20,7 @@ Outputs, all under <visit>/processing (or the --output directory):
   outputs/q/i15-1-<scan>_q.xy, outputs/tth/i15-1-<scan>_tth.xy
                                      pattern files of completed scans
   outputs/<session>_report.html      self-contained HTML report
+                                     (email text for users: docs/visit_check_email.md)
   outputs/<session>_summary.csv      per-scan table
   <session>_outputs.zip              zip of the outputs directory
 
@@ -409,9 +410,10 @@ def group_flagged(results: list[ScanResult]) -> list[dict]:
         label = ", ".join(map(str, ids)) if len(ids) <= 6 else f"{len(ids)} scans ({ids[0]}..{ids[-1]})"
         names = sorted({r.sample_name or r.scan_type for r in members} - {""})
         out.append(dict(ids=ids, label=label, names=names, flags=flags, error=error,
-                        warnings=warnings, in_tiled=any(r.in_tiled for r in members)))
-    # problems with catalogued scans first, then the bigger groups
-    out.sort(key=lambda g: (not g["in_tiled"], -len(g["ids"])))
+                        warnings=warnings, in_tiled=any(r.in_tiled for r in members),
+                        processed=all(r.report_status == "completed" for r in members)))
+    # scans without a pattern first, then other catalogued scans, then the bigger groups
+    out.sort(key=lambda g: (g["processed"], not g["in_tiled"], -len(g["ids"])))
     return out
 
 
@@ -494,10 +496,8 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
 
     catalogued = [r for r in results if r.in_tiled]
     extra = [r for r in results if not r.in_tiled]
-    completed = [r for r in results if r.report_status == "completed"]
     bp = [r.bad_pixels_h5 for r in results if r.bad_pixels_h5 is not None]
     groups = group_flagged(results)
-    n_flag_csv = sum(1 for r in catalogued if r.flags)
 
     types = []
     for r in catalogued:
@@ -519,13 +519,25 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
     else:
         bt_tile = tile("—", "beamtime used (est.)", "muted")
 
+    n_done = sum(r.report_status == "completed" for r in catalogued)
+    not_processed = [r for r in catalogued if r.report_status != "completed"]
+    pct = 100 * n_done / len(catalogued) if catalogued else 0
+
+    # Samples, in the order they were first measured
+    samples: dict[str, list[ScanResult]] = {}
+    for r in sorted(catalogued, key=lambda r: r.scan_id):
+        samples.setdefault(r.sample_name or r.scan_type or "unnamed", []).append(r)
+
+    hero = (f'<div class="hero"><div class="big">{n_done} of {len(catalogued)} data collections '
+            f'processed</div><div class="bar"><span style="width:{pct:.1f}%"></span></div>'
+            f'<div class="sub">Reduced patterns for every processed scan are in the '
+            f'<span class="mono">q/</span> and <span class="mono">tth/</span> folders.</div></div>')
     tiles = "".join([
-        tile(len(catalogued), "data collections in tiled"),
-        tile(len(completed), "processed successfully", "good"),
-        tile(n_flag_csv, "data collections with issues", "warn" if n_flag_csv else "good"),
-        tile(f"{min(bp)}–{max(bp)}" if bp else "—", "bad pixels (range)"),
+        tile(len(samples), "samples measured"),
+        tile(n_done, "patterns delivered", "good"),
         bt_tile,
-    ] + ([tile(len(extra), "processing runs not in tiled", "warn")] if extra else []))
+    ] + ([tile(len(not_processed), "scans without a pattern", "muted",
+               "see Processing diagnostics at the end of the report")] if not_processed else []))
     centring_note = (f" · {len(centring)} centring scans not shown" if centring else "")
 
     issues = []
@@ -538,12 +550,17 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
         names = f' <span class="muted">· {escape(", ".join(g["names"]))}</span>' if g["names"] else ""
         ids = ", ".join(map(str, g["ids"])) if len(g["ids"]) > 6 else ""
         issues.append(
-            f'<div class="issue {"" if g["in_tiled"] else "minor"}"><div class="ih">'
+            f'<div class="issue {"minor" if g["processed"] or not g["in_tiled"] else ""}"><div class="ih">'
             f'<b>{escape(g["label"])}</b>{names}</div>'
             f'<div class="flags">{escape(g["flags"])}</div>{detail}'
             + (f'<details><summary>scan list</summary><p class="mono">{ids}</p></details>' if ids else "")
             + "</div>")
     issues_html = "".join(issues) or '<p class="good-text">No problems found.</p>'
+    n_notes = sum(len(g["ids"]) for g in groups)
+    diag_summary = (f"{len(not_processed)} scan(s) without a pattern · " if not_processed else "") + \
+        f"{n_notes} scan(s) with processing notes" + \
+        (f" · {len(extra)} processing run(s) not in tiled" if extra else "") + \
+        (f" · bad pixels {min(bp)}–{max(bp)}" if bp else "")
 
     def fmt_time(s):
         if s is None:
@@ -592,7 +609,24 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
     rows = []
     for r in catalogued:
         cells = "".join(f'<td data-col="{k}" class="{c}">{fn(r)}</td>' for k, _, c, fn, _ in columns)
-        rows.append(f'<tr class="{"flagged" if r.flags else ""}">{cells}</tr>')
+        rows.append(f'<tr class="{"" if r.report_status == "completed" else "nopattern"}">{cells}</tr>')
+
+    sample_rows = []
+    for name, scans in samples.items():
+        done = [r for r in scans if r.report_status == "completed"]
+        stypes = "".join(f'<div class="nowrap">{type_cell(r)}</div>'
+                         for r in {r.scan_type: r for r in scans if r.scan_type}.values())
+        qmax = sorted({r.qmax_planned for r in scans if r.qmax_planned is not None})
+        t = sum(r.time_actual_s or 0 for r in scans)
+        ids = [r.scan_id for r in scans]
+        idtxt = ", ".join(map(str, ids)) if len(ids) <= 4 else f"{ids[0]}–{ids[-1]}"
+        sample_rows.append(
+            f'<tr><td>{escape(name)}</td><td>{stypes}</td>'
+            f'<td class="num">{len(done)} / {len(scans)}</td>'
+            f'<td class="mono small" title="{", ".join(map(str, ids))}">{idtxt}</td>'
+            f'<td class="num">{", ".join(f"{q:.1f}" for q in qmax)}</td>'
+            f'<td class="num">{fmt_time(t) if t else ""}</td>'
+            f'<td>{spark_cell(done[-1]) if done else ""}</td></tr>')
     col_picker = "".join(
         f'<label><input type="checkbox" data-toggle="{k}" checked> {h}</label>' for k, h, *_ in columns)
     col_css = "\n".join(f'#scans.hide-{k} [data-col="{k}"] {{ display:none }}' for k, *_ in columns)
@@ -603,7 +637,7 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
     page = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{escape(session)} processing report</title>
+<title>{escape(session)} session report</title>
 <style>
 :root {{ --bg:#f6f7f9; --card:#fff; --fg:#1d2330; --muted:#6b7385; --line:#e3e6ec;
   --ok:#1a7f4b; --okbg:#e3f4ea; --bad:#b42318; --badbg:#fde8e6; --warnbg:#fff6e0; --accent:#2a78d6; }}
@@ -634,7 +668,7 @@ details summary {{ cursor:pointer; color:var(--muted); font-size:12.5px; margin-
 table {{ width:100%; border-collapse:collapse; font-size:13px }}
 th {{ text-align:left; color:var(--muted); font-weight:600; font-size:12px; padding:8px; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--card) }}
 td {{ padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:middle }}
-tr.flagged td {{ background:var(--warnbg) }}
+tr.nopattern td {{ color:var(--muted) }}
 .num {{ text-align:right; font-variant-numeric:tabular-nums }} .mono {{ font-family:ui-monospace,Menlo,Consolas,monospace }}
 .nowrap {{ white-space:nowrap }} .notes {{ max-width:280px; font-size:12px }}
 .pill {{ display:inline-block; padding:1px 9px; border-radius:999px; font-size:12px; font-weight:550 }}
@@ -650,28 +684,43 @@ tr.flagged td {{ background:var(--warnbg) }}
   border-radius:8px; padding:8px 12px; box-shadow:0 6px 20px rgba(0,0,0,.15); display:grid; gap:4px; min-width:170px; font-size:13px }}
 .colpick .menu label {{ white-space:nowrap; cursor:pointer }}
 {col_css}
+.hero {{ margin-top:18px }} .hero .big {{ font-size:20px; font-weight:600 }}
+.bar {{ height:10px; border-radius:999px; background:var(--line); overflow:hidden; margin:8px 0 6px; max-width:640px }}
+.bar span {{ display:block; height:100%; background:var(--ok) }}
+.small {{ font-size:12px }}
+details.diag > summary {{ font-size:17px; font-weight:600; color:var(--fg); margin:0 }}
+details.diag > summary .sub {{ font-weight:400 }}
+details.diag h3 {{ font-size:15px; margin:18px 0 10px }}
 footer {{ color:var(--muted); font-size:12px; margin-top:24px }}
 @media print {{ body {{ background:#fff }} .card,.tile {{ break-inside:avoid }} .tools {{ display:none }} }}
 </style></head><body><main>
-<h1>Processing report · {escape(session)}</h1>
+<h1>Session report · {escape(session)}</h1>
 <div class="sub">Generated {datetime.now():%Y-%m-%d %H:%M} · visit <span class="mono">{escape(str(visit))}</span>
  · runs from tiled <span class="mono">{escape(f"{beamline}/{session}")}</span>{centring_note}</div>
 
+{hero}
 <div class="tiles">{tiles}</div>
 
-<section class="card"><h2>Issues</h2>{issues_html}</section>
+<section class="card"><h2>Samples</h2>
+<div class="tablewrap"><table><thead><tr><th>Sample</th><th>Type</th><th class="num">Processed</th>
+<th>Scans</th><th class="num">Q<sub>max</sub> (Å⁻¹)</th><th class="num">Collection time</th><th>Latest I(Q)</th></tr></thead>
+<tbody>{"".join(sample_rows)}</tbody></table></div></section>
 
-<section class="card"><h2>Bad pixels per scan</h2>
-<div class="sub" style="margin-bottom:8px">Pixels flagged in <span class="mono">corrections/bad_pixel_mask</span>
- of each scan's detector_corrections.h5. Hover a point for details.</div>
-{svg_bad_pixels(catalogued, colours)}
-<div class="legend">{legend}</div></section>
-
-<section class="card"><div class="toolbar"><h2 style="margin:0">Scans in the runs list</h2>
-<div class="tools"><label class="sub"><input type="checkbox" id="onlyflag"> show only scans with issues</label>
+<section class="card"><div class="toolbar"><h2 style="margin:0">All scans</h2>
+<div class="tools"><label class="sub"><input type="checkbox" id="onlyflag"> show only scans without a pattern</label>
 <details class="colpick"><summary class="sub">Columns ▾</summary><div class="menu">{col_picker}</div></details></div></div>
 <div class="tablewrap"><table id="scans"><thead><tr>{header}</tr></thead>
 <tbody>{"".join(rows)}</tbody></table></div></section>
+
+<details class="card diag"><summary>Processing diagnostics <span class="sub">· {diag_summary}</span></summary>
+<p class="sub">Details for facility staff. Notes about warnings or cross-checks do not mean a
+scan's data is unusable: scans with a pattern in the table above processed successfully.</p>
+<h3>Processing notes</h3>{issues_html}
+<h3>Bad pixels per scan</h3>
+<div class="sub" style="margin-bottom:8px">Pixels flagged in <span class="mono">corrections/bad_pixel_mask</span>
+ of each scan's detector_corrections.h5. Hover a point for details.</div>
+{svg_bad_pixels(catalogued, colours)}
+<div class="legend">{legend}</div></details>
 
 <footer>Generated by visit_check.py. The processing pipeline notes that integrity checks passing
 does not certify scientific accuracy.</footer>
@@ -679,8 +728,12 @@ does not certify scientific accuracy.</footer>
 <script>
 document.getElementById('onlyflag').addEventListener('change', function (e) {{
   document.querySelectorAll('#scans tbody tr').forEach(function (tr) {{
-    tr.style.display = e.target.checked && !tr.classList.contains('flagged') ? 'none' : '';
+    tr.style.display = e.target.checked && !tr.classList.contains('nopattern') ? 'none' : '';
   }});
+}});
+// Printing includes the diagnostics even if they are collapsed
+window.addEventListener('beforeprint', function () {{
+  document.querySelectorAll('details.diag').forEach(function (d) {{ d.open = true; }});
 }});
 // Column selector; hidden columns are remembered in this browser (if storage is allowed)
 (function () {{
