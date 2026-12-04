@@ -20,6 +20,7 @@ Outputs, all under <visit>/processing (or the --output directory):
   outputs/q/i15-1-<scan>_q.xy, outputs/tth/i15-1-<scan>_tth.xy
                                      pattern files of completed scans
   outputs/<session>_report.html      self-contained HTML report
+                                     (email text for users: docs/visit_check_email.md)
   outputs/<session>_summary.csv      per-scan table
   <session>_outputs.zip              zip of the outputs directory
 

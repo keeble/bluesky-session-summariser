@@ -21,12 +21,16 @@ The visit directory is found as `/dls/i15-1/data/<year>/<session>`; override
 it with `--visit /path/to/visit`, and the beamline with `--beamline`. It writes:
 
 - `<visit>/processing/outputs/q/` and `outputs/tth/`: pattern files of completed scans
-- `<visit>/processing/outputs/<session>_report.html`: the HTML report
+- `<visit>/processing/outputs/<session>_report.html`: the HTML session report
 - `<visit>/processing/outputs/<session>_summary.csv`: per-scan table
 - `<visit>/processing/<session>_outputs.zip`: zip of the `outputs` directory
 
 To write these somewhere else, pass `--output DIR`; `DIR` then takes the place
 of `<visit>/processing` (e.g. `DIR/outputs/...` and `DIR/<session>_outputs.zip`).
+
+[`docs/visit_check_email.md`](docs/visit_check_email.md) has the text to
+include when emailing the zip to users. Update it whenever the zip contents or
+the report layout change.
 
 The report's "beamtime used" figure is an estimate: the time from the first
 run's start to the last run's end, minus any idle gap between runs longer than
