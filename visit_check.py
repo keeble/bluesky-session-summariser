@@ -709,7 +709,7 @@ document.getElementById('onlyflag').addEventListener('change', function (e) {{
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("session", help="instrument session, e.g. cy41669-3")
+    ap.add_argument("session", help="instrument session, e.g. cy41669-3 (case-insensitive)")
     ap.add_argument("--beamline", default="i15-1", help="beamline (default: i15-1)")
     ap.add_argument("--visit", type=Path,
                     help="visit directory (default: /dls/<beamline>/data/<year>/<session>)")
@@ -727,7 +727,7 @@ def main(argv=None) -> int:
                          "(default: <visit>/processing)")
     args = ap.parse_args(argv)
 
-    session = args.session.strip()
+    session = args.session.strip().lower()  # CM12345-1 and cm12345-1 both work
     visit = args.visit or find_visit(args.beamline, session)
     if visit is None or not visit.is_dir():
         ap.error(f"visit directory not found for {session}; pass --visit")
