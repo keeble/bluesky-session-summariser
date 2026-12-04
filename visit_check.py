@@ -283,6 +283,10 @@ def collect_outputs(results: list[ScanResult], dest: Path,
 
 SHIFT_HOURS = 8
 
+# Text to send to users with the zip; printed at the end of a run
+EMAIL_TEMPLATE_URL = ("https://github.com/keeble/bluesky-session-summariser/"
+                      "blob/main/docs/visit_check_email.md")
+
 
 @dataclass
 class Beamtime:
@@ -808,6 +812,7 @@ def main(argv=None) -> int:
     print(f"wrote {html}")
     zip_path = zip_outputs(outputs, processing / f"{session}_outputs.zip")
     print(f"wrote {zip_path}")
+    print(f"\nemail text for users: {EMAIL_TEMPLATE_URL}")
     return 0
 
 
