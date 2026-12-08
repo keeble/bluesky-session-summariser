@@ -4,6 +4,7 @@ Shared by the live Streamlit app (app.py) and the end-of-session report
 (visit_check.py) so both see the same table.
 """
 
+import json
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -12,6 +13,25 @@ from tiled.queries import Eq
 
 
 TILED_URL = "https://tiled.diamond.ac.uk"
+
+# h*c in keV·m, to turn a wavelength in metres into an energy in keV
+HC_KEV_M = 1.2398419843320026e-9
+
+
+def energy_kev(start: dict) -> float | None:
+    """Beam energy from the start document's geometry_calibration wavelength (m).
+
+    This is the wavelength the processing pipeline uses, and it follows energy
+    changes within a session. (The baseline stream's xtal-energy_kev agrees but
+    costs an extra request per run.)
+    """
+    calibration = start.get("geometry_calibration") or {}
+    try:
+        if isinstance(calibration, str):  # stored as a JSON string
+            calibration = json.loads(calibration)
+        return round(HC_KEV_M / float(calibration.get("wavelength")), 2)
+    except (AttributeError, TypeError, ValueError, ZeroDivisionError):
+        return None
 
 
 class SessionNotInTiled(LookupError):
@@ -83,6 +103,7 @@ def load_scans(beamline: str, instrument_session: str) -> pd.DataFrame:
                 "capillary": sample_data.get("capillary"),
                 "qmax": experiment_data.get("q_max"),
                 "time_per_pdf": experiment_data.get("time_per_pdf"),
+                "energy_kev": energy_kev(start),
                 "elapsed time (s)": elapsed_time,
                 "plan_name": start.get("plan_name"),
                 "scan_type": start.get("scan_type"),
@@ -104,6 +125,7 @@ def load_scans(beamline: str, instrument_session: str) -> pd.DataFrame:
         "capillary",
         "qmax",
         "time_per_pdf",
+        "energy_kev",
         "elapsed time (s)",
         "plan_name",
         "scan_type",

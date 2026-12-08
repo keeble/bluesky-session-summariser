@@ -139,6 +139,7 @@ def show_runs() -> None:
             "time_per_pdf": st.column_config.NumberColumn(
                 "Requested time (s)", format="%.2f"
             ),
+            "energy_kev": st.column_config.NumberColumn("Energy (keV)", format="%.2f"),
             "elapsed time (s)": st.column_config.NumberColumn(
                 "Elapsed time (s)", format="%.0f"
             ),

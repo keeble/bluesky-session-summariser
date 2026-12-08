@@ -5,7 +5,7 @@ The runs of the session are read from tiled (the same query as the Streamlit
 app, see tiled_runs.py). For every scan that is either in tiled or has a
 processing workflow under <visit>/processed, this collects:
 
-  * the tiled metadata (sample, scan type, exit_status, Qmax, times)
+  * the tiled metadata (sample, scan type, exit_status, Qmax, energy, times)
   * the report.json status, failed stages, error and warnings
   * the number of bad pixels in detector_corrections.h5
     (sum of corrections/bad_pixel_mask), checked against the report's
@@ -59,6 +59,7 @@ class ScanResult:
     exit_status: str = ""                    # stop document exit_status
     qmax_planned: float | None = None        # experiment_definition q_max (Å^-1)
     time_planned_s: float | None = None      # experiment_definition time_per_pdf
+    energy_kev: float | None = None          # from geometry_calibration wavelength
     time_actual_s: float | None = None       # stop time - start time
     report_source: str = ""          # processed / workflows / none
     report_path: str = ""
@@ -198,6 +199,7 @@ def check_visit(visit: Path, runs: dict[int, dict], read_h5: bool = True,
             res.exit_status = str(row.get("exit_status") or "")
             res.qmax_planned = to_float(row.get("qmax"))
             res.time_planned_s = to_float(row.get("time_per_pdf"))
+            res.energy_kev = to_float(row.get("energy_kev"))
             res.time_actual_s = to_float(row.get("elapsed time (s)"))
 
         path, source, nruns = find_report(processed, sid)
@@ -541,17 +543,23 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
     not_processed = [r for r in catalogued if r.report_status != "completed"]
     pct = 100 * n_done / len(catalogued) if catalogued else 0
 
-    # Samples, in the order they were first measured
-    samples: dict[str, list[ScanResult]] = {}
+    # Energy is only shown (and only splits samples) when the session used more than one
+    energies = sorted({r.energy_kev for r in catalogued if r.energy_kev is not None})
+    multi_energy = len(energies) > 1
+
+    # Samples (one row per sample and energy), in the order they were first measured
+    samples: dict[tuple, list[ScanResult]] = {}
     for r in sorted(catalogued, key=lambda r: r.scan_id):
-        samples.setdefault(r.sample_name or r.scan_type or "unnamed", []).append(r)
+        key = (r.sample_name or r.scan_type or "unnamed", r.energy_kev if multi_energy else None)
+        samples.setdefault(key, []).append(r)
+    n_samples = len({name for name, _ in samples})
 
     hero = (f'<div class="hero"><div class="big">{n_done} of {len(catalogued)} data collections '
             f'processed</div><div class="bar"><span style="width:{pct:.1f}%"></span></div>'
             f'<div class="sub">Reduced patterns for every processed scan are in the '
             f'<span class="mono">q/</span> and <span class="mono">tth/</span> folders.</div></div>')
     tiles = "".join([
-        tile(len(samples), "samples measured"),
+        tile(n_samples, "samples measured"),
         tile(n_done, "patterns delivered", "good"),
         bt_tile,
     ] + ([tile(len(not_processed), "scans without a pattern", "muted",
@@ -589,6 +597,9 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
     def fmt_num(v, nd=0):
         return "" if v is None else f"{v:.{nd}f}"
 
+    def fmt_energy(v):
+        return "" if v is None else f"{v:g}"
+
     def spark_cell(r):
         if r.report_status == "completed":
             q = Path(r.report_path).parent / "pattern_q.xy"
@@ -615,12 +626,16 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
         ("collection", "Collection", "", lambda r: status_pill(r.exit_status, r.exit_status.lower() == "success"), "exit_status from tiled"),
         ("processing", "Processing", "", lambda r: status_pill(r.report_status or "no report", r.report_status == "completed"), "status in report.json"),
         ("qmax", "Q<sub>max</sub> (Å⁻¹)", "num", lambda r: fmt_num(r.qmax_planned, 1), "planned Qmax from tiled"),
+        ("energy", "Energy (keV)", "num", lambda r: fmt_energy(r.energy_kev),
+         "from the geometry_calibration wavelength in tiled"),
         ("tplan", "Planned time", "num", lambda r: fmt_time(r.time_planned_s), "time_per_pdf from tiled (min:s)"),
         ("tact", "Actual time", "num", lambda r: fmt_time(r.time_actual_s), "elapsed time from tiled (min:s)"),
         ("badpx", "Bad px", "num", lambda r: fmt_num(r.bad_pixels_h5), "pixels in corrections/bad_pixel_mask"),
         ("iq", "I(Q)", "", spark_cell, "pattern_q.xy preview"),
         ("notes", "Notes", "notes", notes_cell, ""),
     ]
+    if not multi_energy:
+        columns = [c for c in columns if c[0] != "energy"]
 
     header = "".join(f'<th data-col="{k}" class="{c}" title="{escape(t)}">{h}</th>'
                      for k, h, c, _, t in columns)
@@ -630,7 +645,7 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
         rows.append(f'<tr class="{"" if r.report_status == "completed" else "nopattern"}">{cells}</tr>')
 
     sample_rows = []
-    for name, scans in samples.items():
+    for (name, energy), scans in samples.items():
         done = [r for r in scans if r.report_status == "completed"]
         stypes = "".join(f'<div class="nowrap">{type_cell(r)}</div>'
                          for r in {r.scan_type: r for r in scans if r.scan_type}.values())
@@ -639,7 +654,9 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
         ids = [r.scan_id for r in scans]
         idtxt = ", ".join(map(str, ids)) if len(ids) <= 4 else f"{ids[0]}–{ids[-1]}"
         sample_rows.append(
-            f'<tr><td>{escape(name)}</td><td>{stypes}</td>'
+            f'<tr><td>{escape(name)}</td>'
+            + (f'<td class="num">{fmt_energy(energy)}</td>' if multi_energy else "")
+            + f'<td>{stypes}</td>'
             f'<td class="num">{len(done)} / {len(scans)}</td>'
             f'<td class="mono small" title="{", ".join(map(str, ids))}">{idtxt}</td>'
             f'<td class="num">{", ".join(f"{q:.1f}" for q in qmax)}</td>'
@@ -649,6 +666,7 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
         f'<label><input type="checkbox" data-toggle="{k}" checked> {h}</label>' for k, h, *_ in columns)
     col_css = "\n".join(f'#scans.hide-{k} [data-col="{k}"] {{ display:none }}' for k, *_ in columns)
 
+    energy_th = '<th class="num">Energy (keV)</th>' if multi_energy else ""
     legend = "".join(f'<span class="lg"><span class="dot" style="background:{c}"></span>{escape(t)}</span>'
                      for t, c in colours.items())
 
@@ -720,7 +738,7 @@ footer {{ color:var(--muted); font-size:12px; margin-top:24px }}
 <div class="tiles">{tiles}</div>
 
 <section class="card"><h2>Samples</h2>
-<div class="tablewrap"><table><thead><tr><th>Sample</th><th>Type</th><th class="num">Processed</th>
+<div class="tablewrap"><table><thead><tr><th>Sample</th>{energy_th}<th>Type</th><th class="num">Processed</th>
 <th>Scans</th><th class="num">Q<sub>max</sub> (Å⁻¹)</th><th class="num">Collection time</th><th>Latest I(Q)</th></tr></thead>
 <tbody>{"".join(sample_rows)}</tbody></table></div></section>
 
