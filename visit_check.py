@@ -429,7 +429,11 @@ TYPE_COLOURS = ["#2a78d6", "#e0752d", "#1a9e77", "#b4469c", "#8a6d1f", "#5c6bc0"
 
 
 def read_xy(path: Path, max_points: int = 240) -> list[tuple[float, float]]:
-    """Read a 2-column .xy file (skipping # comments), thinned to ~max_points."""
+    """Read a 2-column .xy file (skipping # comments), reduced to ~max_points.
+
+    Uses min/max binning rather than plain decimation, so narrow Bragg peaks
+    keep their true height instead of being aliased away.
+    """
     pts = []
     with open(path) as fh:
         for line in fh:
@@ -439,8 +443,18 @@ def read_xy(path: Path, max_points: int = 240) -> list[tuple[float, float]]:
                     pts.append((float(parts[0]), float(parts[1])))
                 except ValueError:
                     pass
-    step = max(1, len(pts) // max_points)
-    return pts[::step]
+    if len(pts) <= max_points:
+        return pts
+    n_bins = max(1, max_points // 2)
+    out = []
+    for b in range(n_bins):
+        chunk = pts[b * len(pts) // n_bins:(b + 1) * len(pts) // n_bins]
+        if not chunk:
+            continue
+        lo = min(chunk, key=lambda p: p[1])
+        hi = max(chunk, key=lambda p: p[1])
+        out.extend(sorted({lo, hi}))  # keep x order within the bin
+    return out
 
 
 def svg_sparkline(pts, width=180, height=40) -> str:
