@@ -48,6 +48,8 @@ from tiled_runs import load_scans
 
 SCAN_RE = re.compile(r"^i15-1-(\d+)$")
 OK_STAGE = {"passed", "skipped", "not_requested"}
+# report.json statuses whose pattern files are usable
+DONE_STATUSES = {"completed", "completed_with_warnings"}
 
 
 @dataclass
@@ -216,7 +218,7 @@ def check_visit(visit: Path, runs: dict[int, dict], read_h5: bool = True,
                         res.bad_pixels_h5 = count_bad_pixels(h5)
                     except Exception as exc:  # noqa: BLE001
                         res.flags.append(f"h5 read error: {exc}")
-                elif res.report_status == "completed":
+                elif is_done(res):
                     res.flags.append("detector_corrections.h5 missing")
 
         flag(res)
@@ -228,7 +230,7 @@ def flag(res: ScanResult) -> None:
     """Record disagreements between tiled and the processing outputs."""
     ok_run = res.exit_status.lower() == "success"
     run_status = res.exit_status or "no exit_status"
-    completed = res.report_status == "completed"
+    completed = is_done(res)
     if not res.in_tiled:
         res.flags.append("processed but not in tiled")
     if res.report_source == "none":
@@ -269,7 +271,7 @@ def collect_outputs(results: list[ScanResult], dest: Path,
     for key in files:
         (dest / key).mkdir(parents=True, exist_ok=True)
     for res in results:
-        if res.report_status != "completed":
+        if not is_done(res):
             continue
         src_dir = Path(res.report_path).parent
         for key, name in files.items():
@@ -381,7 +383,7 @@ def print_summary(results: list[ScanResult], centring: list[int] = (),
                   beamtime: Beamtime | None = None) -> None:
     n_tiled = sum(r.in_tiled for r in results)
     n_rep = sum(r.report_source != "none" for r in results)
-    n_done = sum(r.report_status == "completed" for r in results)
+    n_done = sum(is_done(r) for r in results)
     print(f"{len(results)} scans: {n_tiled} in tiled, {n_rep} with reports, {n_done} completed")
     if centring:
         print(f"{len(centring)} centring scans skipped")
@@ -417,7 +419,7 @@ def group_flagged(results: list[ScanResult]) -> list[dict]:
         names = sorted({r.sample_name or r.scan_type for r in members} - {""})
         out.append(dict(ids=ids, label=label, names=names, flags=flags, error=error,
                         warnings=warnings, in_tiled=any(r.in_tiled for r in members),
-                        processed=all(r.report_status == "completed" for r in members)))
+                        processed=all(is_done(r) for r in members)))
     # scans without a pattern first, then other catalogued scans, then the bigger groups
     out.sort(key=lambda g: (g["processed"], not g["in_tiled"], -len(g["ids"])))
     return out
@@ -504,9 +506,15 @@ def svg_bad_pixels(results: list[ScanResult], colours: dict[str, str]) -> str:
     return "".join(out)
 
 
-def status_pill(text: str, good: bool) -> str:
+def is_done(res) -> bool:
+    """True if processing produced usable outputs (possibly with warnings)."""
+    return res.report_status in DONE_STATUSES
+
+
+def status_pill(text: str, good: bool, warn: bool = False) -> str:
     from html import escape
-    return f'<span class="pill {"ok" if good else "bad"}">{escape(text or "—")}</span>'
+    cls = "warn" if good and warn else "ok" if good else "bad"
+    return f'<span class="pill {cls}">{escape(text or "—")}</span>'
 
 
 def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
@@ -539,8 +547,8 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
     else:
         bt_tile = tile("—", "beamtime used (est.)", "muted")
 
-    n_done = sum(r.report_status == "completed" for r in catalogued)
-    not_processed = [r for r in catalogued if r.report_status != "completed"]
+    n_done = sum(is_done(r) for r in catalogued)
+    not_processed = [r for r in catalogued if not is_done(r)]
     pct = 100 * n_done / len(catalogued) if catalogued else 0
 
     # Energy is only shown (and only splits samples) when the session used more than one
@@ -601,7 +609,7 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
         return "" if v is None else f"{v:g}"
 
     def spark_cell(r):
-        if r.report_status == "completed":
+        if is_done(r):
             q = Path(r.report_path).parent / "pattern_q.xy"
             if q.exists():
                 return svg_sparkline(read_xy(q))
@@ -624,7 +632,8 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
         ("sample", "Sample", "", lambda r: escape(r.sample_name) or '<span class="muted">—</span>', ""),
         ("type", "Type", "nowrap", type_cell, ""),
         ("collection", "Collection", "", lambda r: status_pill(r.exit_status, r.exit_status.lower() == "success"), "exit_status from tiled"),
-        ("processing", "Processing", "", lambda r: status_pill(r.report_status or "no report", r.report_status == "completed"), "status in report.json"),
+        ("processing", "Processing", "", lambda r: status_pill(r.report_status or "no report", is_done(r),
+                                                                         r.report_status != "completed"), "status in report.json"),
         ("qmax", "Q<sub>max</sub> (Å⁻¹)", "num", lambda r: fmt_num(r.qmax_planned, 1), "planned Qmax from tiled"),
         ("energy", "Energy (keV)", "num", lambda r: fmt_energy(r.energy_kev),
          "from the geometry_calibration wavelength in tiled"),
@@ -642,11 +651,11 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
     rows = []
     for r in catalogued:
         cells = "".join(f'<td data-col="{k}" class="{c}">{fn(r)}</td>' for k, _, c, fn, _ in columns)
-        rows.append(f'<tr class="{"" if r.report_status == "completed" else "nopattern"}">{cells}</tr>')
+        rows.append(f'<tr class="{"" if is_done(r) else "nopattern"}">{cells}</tr>')
 
     sample_rows = []
     for (name, energy), scans in samples.items():
-        done = [r for r in scans if r.report_status == "completed"]
+        done = [r for r in scans if is_done(r)]
         stypes = "".join(f'<div class="nowrap">{type_cell(r)}</div>'
                          for r in {r.scan_type: r for r in scans if r.scan_type}.values())
         qmax = sorted({r.qmax_planned for r in scans if r.qmax_planned is not None})
@@ -676,9 +685,9 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
 <title>{escape(session)} session report</title>
 <style>
 :root {{ --bg:#f6f7f9; --card:#fff; --fg:#1d2330; --muted:#6b7385; --line:#e3e6ec;
-  --ok:#1a7f4b; --okbg:#e3f4ea; --bad:#b42318; --badbg:#fde8e6; --warnbg:#fff6e0; --accent:#2a78d6; }}
+  --ok:#1a7f4b; --okbg:#e3f4ea; --bad:#b42318; --badbg:#fde8e6; --warn:#8a5a00; --warnbg:#fff6e0; --accent:#2a78d6; }}
 @media (prefers-color-scheme: dark) {{ :root {{ --bg:#14171c; --card:#1d2128; --fg:#e6e8ec; --muted:#9aa2b1;
-  --line:#2e343e; --ok:#5cc98d; --okbg:#173326; --bad:#ff8a80; --badbg:#3a1d1b; --warnbg:#332a14; --accent:#6aa8ff; }} }}
+  --line:#2e343e; --ok:#5cc98d; --okbg:#173326; --bad:#ff8a80; --badbg:#3a1d1b; --warn:#f0c062; --warnbg:#332a14; --accent:#6aa8ff; }} }}
 * {{ box-sizing:border-box }}
 body {{ margin:0; background:var(--bg); color:var(--fg);
   font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }}
@@ -709,6 +718,7 @@ tr.nopattern td {{ color:var(--muted) }}
 .nowrap {{ white-space:nowrap }} .notes {{ max-width:280px; font-size:12px }}
 .pill {{ display:inline-block; padding:1px 9px; border-radius:999px; font-size:12px; font-weight:550 }}
 .pill.ok {{ color:var(--ok); background:var(--okbg) }} .pill.bad {{ color:var(--bad); background:var(--badbg) }}
+.pill.warn {{ color:var(--warn); background:var(--warnbg) }}
 .spark polyline {{ fill:none; stroke:var(--accent); stroke-width:1.3 }}
 .muted {{ color:var(--muted) }} .good-text {{ color:var(--ok) }}
 .toolbar {{ display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:8px }}
