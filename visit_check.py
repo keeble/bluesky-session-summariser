@@ -41,6 +41,7 @@ import json
 import re
 import shutil
 import sys
+from html import escape
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
@@ -258,12 +259,34 @@ def flag(res: ScanResult) -> None:
 # Output files to collect: {subdirectory: filename in the processing directory}
 PATTERN_FILES = {"q": "pattern_q.xy", "tth": "pattern_tth.xy"}
 
+# Multi-point scans (e.g. temperature series) write point_<n>_<label>_<key>.xy
+# instead of pattern_<key>.xy, e.g. point_01_267C_q.xy
+POINT_RE = re.compile(r"point_(\d+)_(.+)_(q|tth)\.xy$")
+
+
+def point_files(scan_dir: Path, key: str) -> list[tuple[int, str, Path]]:
+    """[(n, label, path)] for a scan's per-point pattern files, sorted by point number."""
+    found = []
+    for path in scan_dir.glob(f"point_*_{key}.xy"):
+        m = POINT_RE.match(path.name)
+        if m and m.group(3) == key:
+            found.append((int(m.group(1)), m.group(2), path))
+    return sorted(found)
+
+
+def label_temperature(label: str) -> float | None:
+    """Temperature from a point label such as 267C or -12.5C (None if there isn't one)."""
+    m = re.search(r"-?\d+(?:\.\d+)?", label)
+    return float(m.group()) if m else None
+
 
 def collect_outputs(results: list[ScanResult], dest: Path,
                     files: dict[str, str] = PATTERN_FILES) -> dict[str, int]:
     """Copy each completed scan's pattern files into dest/<key>/i15-1-<scan>_<key>.xy.
 
     e.g. processed/i15-1-101033/pattern_q.xy -> dest/q/i15-1-101033_q.xy
+    Multi-point scans have no pattern file; their point files are copied instead,
+    e.g. processed/i15-1-102474/point_01_267C_q.xy -> dest/q/i15-1-102474/point_01_267C_q.xy
     Symlinks are followed, so the real file contents are copied. Existing
     copies are overwritten. Missing files are added to the scan's flags.
     """
@@ -277,7 +300,14 @@ def collect_outputs(results: list[ScanResult], dest: Path,
         for key, name in files.items():
             src = src_dir / name
             if not src.exists():
-                res.flags.append(f"{name} missing")
+                points = point_files(src_dir, key)
+                if not points:
+                    res.flags.append(f"{name} missing")
+                    continue
+                (dest / key / f"i15-1-{res.scan_id}").mkdir(exist_ok=True)
+                for _, _, path in points:
+                    shutil.copyfile(path, dest / key / f"i15-1-{res.scan_id}" / path.name)
+                counts[key] += 1
                 continue
             suffix = Path(name).suffix
             shutil.copyfile(src, dest / key / f"i15-1-{res.scan_id}_{key}{suffix}")
@@ -461,16 +491,36 @@ def read_xy(path: Path, max_points: int = 240) -> list[tuple[float, float]]:
     return out
 
 
-def svg_sparkline(pts, width=180, height=40) -> str:
-    if len(pts) < 2:
+def svg_sparkline(pts, width=180, height=40, extra=(), title="") -> str:
+    """Small line plot of pts; extra is [(pts, css class)] drawn on the same axes."""
+    curves = [(p, c) for p, c in [(pts, "")] + list(extra) if len(p) >= 2]
+    if not curves:
         return ""
-    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    xs = [x for p, _ in curves for x, _ in p]
+    ys = [y for p, _ in curves for _, y in p]
     x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
     sx = (width - 2) / ((x1 - x0) or 1)
     sy = (height - 4) / ((y1 - y0) or 1)
-    poly = " ".join(f"{1 + (x - x0) * sx:.1f},{height - 2 - (y - y0) * sy:.1f}" for x, y in pts)
+    lines = "".join(
+        f'<polyline{f" class={chr(34)}{c}{chr(34)}" if c else ""} points="'
+        + " ".join(f"{1 + (x - x0) * sx:.1f},{height - 2 - (y - y0) * sy:.1f}" for x, y in p) + '"/>'
+        for p, c in curves)
+    tip = f"<title>{title}</title>" if title else ""
     return (f'<svg class="spark" viewBox="0 0 {width} {height}" width="{width}" height="{height}">'
-            f'<polyline points="{poly}"/></svg>')
+            f'{tip}{lines}</svg>')
+
+
+def svg_points_sparkline(points: list[tuple[int, str, Path]]) -> str:
+    """First and last point of a multi-point scan, the colder one blue and the hotter one red."""
+    (_, l0, p0), (_, l1, p1) = points[0], points[-1]
+    t0, t1 = label_temperature(l0), label_temperature(l1)
+    first_hot = t0 is not None and t1 is not None and t0 > t1
+    c0, c1 = ("hot", "cold") if first_hot else ("cold", "hot")
+    if len(points) == 1:
+        return svg_sparkline([], extra=[(read_xy(p0), c0)], title=escape(l0))
+    title = escape(f"{len(points)} points: {l0} (first, {'red' if first_hot else 'blue'}) to "
+                   f"{l1} (last, {'blue' if first_hot else 'red'})")
+    return svg_sparkline([], extra=[(read_xy(p0), c0), (read_xy(p1), c1)], title=title)
 
 
 def svg_bad_pixels(results: list[ScanResult], colours: dict[str, str]) -> str:
@@ -624,9 +674,15 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
 
     def spark_cell(r):
         if is_done(r):
-            q = Path(r.report_path).parent / "pattern_q.xy"
+            scan_dir = Path(r.report_path).parent
+            q = scan_dir / "pattern_q.xy"
             if q.exists():
                 return svg_sparkline(read_xy(q))
+            points = point_files(scan_dir, "q")
+            if points:
+                lbl = f"{points[0][1]}–{points[-1][1]}" if len(points) > 1 else points[0][1]
+                return (svg_points_sparkline(points)
+                        + f'<div class="sub small">{len(points)} pts · {escape(lbl)}</div>')
         return ""
 
     def notes_cell(r):
@@ -704,9 +760,9 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
 <title>{escape(session)} session report</title>
 <style>
 :root {{ --bg:#f6f7f9; --card:#fff; --fg:#1d2330; --muted:#6b7385; --line:#e3e6ec;
-  --ok:#1a7f4b; --okbg:#e3f4ea; --bad:#b42318; --badbg:#fde8e6; --warn:#8a5a00; --warnbg:#fff6e0; --accent:#2a78d6; }}
+  --ok:#1a7f4b; --okbg:#e3f4ea; --bad:#b42318; --badbg:#fde8e6; --warn:#8a5a00; --warnbg:#fff6e0; --accent:#2a78d6; --cold:#2a78d6; --hot:#d1451a; }}
 @media (prefers-color-scheme: dark) {{ :root {{ --bg:#14171c; --card:#1d2128; --fg:#e6e8ec; --muted:#9aa2b1;
-  --line:#2e343e; --ok:#5cc98d; --okbg:#173326; --bad:#ff8a80; --badbg:#3a1d1b; --warn:#f0c062; --warnbg:#332a14; --accent:#6aa8ff; }} }}
+  --line:#2e343e; --ok:#5cc98d; --okbg:#173326; --bad:#ff8a80; --badbg:#3a1d1b; --warn:#f0c062; --warnbg:#332a14; --accent:#6aa8ff; --cold:#6aa8ff; --hot:#ff7a4d; }} }}
 * {{ box-sizing:border-box }}
 body {{ margin:0; background:var(--bg); color:var(--fg);
   font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }}
@@ -741,6 +797,7 @@ tr.nopattern td {{ color:var(--muted) }}
 .sid {{ padding:0 4px; border-radius:4px; font-weight:600; white-space:nowrap }}
 .sid.warn {{ color:var(--warn); background:var(--warnbg) }} .sid.bad {{ color:var(--bad); background:var(--badbg) }}
 .spark polyline {{ fill:none; stroke:var(--accent); stroke-width:1.3 }}
+.spark polyline.cold {{ stroke:var(--cold) }} .spark polyline.hot {{ stroke:var(--hot) }}
 .muted {{ color:var(--muted) }} .good-text {{ color:var(--ok) }}
 .toolbar {{ display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:8px }}
 .tools {{ display:flex; align-items:center; gap:16px; flex-wrap:wrap }}
