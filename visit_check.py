@@ -74,7 +74,8 @@ class ScanResult:
     warnings: str = ""
     integrity_status: str = ""
     bad_pixels_report: int | None = None
-    bad_pixels_h5: int | None = None
+    bad_pixels_h5: int | None = None        # multi-point scans: highest over the points
+    bad_pixels_points: str = ""             # multi-point scans: e.g. "310–318 over 5 points"
     flags: list[str] = field(default_factory=list)
 
     def as_row(self) -> dict:
@@ -214,11 +215,24 @@ def check_visit(visit: Path, runs: dict[int, dict], read_h5: bool = True,
                 setattr(res, k, "; ".join(v) if k == "warnings" else v)
             if read_h5:
                 h5 = path.parent / "detector_corrections.h5"
+                # Multi-point scans have one per point, in point_<n>_<label>/
+                point_h5 = sorted(path.parent.glob("point_*/detector_corrections.h5"))
                 if h5.exists():
                     try:
                         res.bad_pixels_h5 = count_bad_pixels(h5)
                     except Exception as exc:  # noqa: BLE001
                         res.flags.append(f"h5 read error: {exc}")
+                elif point_h5:
+                    counts = []
+                    for p in point_h5:
+                        try:
+                            counts.append(count_bad_pixels(p))
+                        except Exception as exc:  # noqa: BLE001
+                            res.flags.append(f"h5 read error ({p.parent.name}): {exc}")
+                    if counts:
+                        res.bad_pixels_h5 = max(counts)
+                        res.bad_pixels_points = (f"{min(counts)}–{max(counts)} over "
+                                                 f"{len(counts)} points")
                 elif is_done(res):
                     res.flags.append("detector_corrections.h5 missing")
 
@@ -546,7 +560,8 @@ def svg_bad_pixels(results: list[ScanResult], colours: dict[str, str]) -> str:
     label_every = max(1, n // 10)
     for i, r in enumerate(pts):
         c = colours.get(r.scan_type, "#888")
-        tip = escape(f"{r.scan_id} · {r.sample_name or r.scan_type} · {r.bad_pixels_h5} bad pixels")
+        tip = escape(f"{r.scan_id} · {r.sample_name or r.scan_type} · {r.bad_pixels_h5} bad pixels"
+                     + (f" (highest; {r.bad_pixels_points})" if r.bad_pixels_points else ""))
         out.append(f'<circle cx="{X(i):.1f}" cy="{Y(r.bad_pixels_h5):.1f}" r="4.5" fill="{c}">'
                    f'<title>{tip}</title></circle>')
         if i % label_every == 0 or i == n - 1:
@@ -691,6 +706,11 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
             out += f'<div class="err small">{escape(r.error[:160])}</div>'
         return out
 
+    def badpx_cell(r):
+        if not r.bad_pixels_points:
+            return fmt_num(r.bad_pixels_h5)
+        return f'<span title="{escape(r.bad_pixels_points)}">{fmt_num(r.bad_pixels_h5)}*</span>'
+
     def type_cell(r):
         return (f'<span class="dot" style="background:{colours.get(r.scan_type, "#888")}"></span>'
                 f'{escape(r.scan_type)}')
@@ -709,7 +729,8 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
          "from the geometry_calibration wavelength in tiled"),
         ("tplan", "Planned time", "num", lambda r: fmt_time(r.time_planned_s), "time_per_pdf from tiled (min:s)"),
         ("tact", "Actual time", "num", lambda r: fmt_time(r.time_actual_s), "elapsed time from tiled (min:s)"),
-        ("badpx", "Bad px", "num", lambda r: fmt_num(r.bad_pixels_h5), "pixels in corrections/bad_pixel_mask"),
+        ("badpx", "Bad px", "num", badpx_cell,
+         "pixels in corrections/bad_pixel_mask (multi-point scans: highest over the points)"),
         ("iq", "I(Q)", "", spark_cell, "pattern_q.xy preview"),
         ("notes", "Notes", "notes", notes_cell, ""),
     ]
