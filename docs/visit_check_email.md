@@ -8,6 +8,14 @@ or the layout of the HTML report, update this text in the same change.
 
 ---
 
+**Your samples**
+
+The default procedure for samples after a mail-in session to I15-1 is disposal. If you would like to arrange for your samples to be returned to you, please get in contact with the team. If we don't hear from you in the next 4 weeks, your samples will be disposed of.
+
+**Allocated shifts**
+
+The "sample-based" session type we used for this session has a wide date range: we now calculate how much time your session actually used and add this to the UAS. You will see a suggested time in the report which is checked before being added to the UAS.
+
 **Your session data**
 
 The attached zip file holds the reduced data and a summary report for your instrument session. When you unzip it you'll find an `outputs` folder containing:
@@ -28,4 +36,4 @@ The `.xy` files are plain two-column text files that most analysis programs can 
 
 Centring and alignment scans are left out of the report and the data folders.
 
-The full raw and processed data remain available in your visit directory at Diamond. If you have any questions about the data or anything in the report, please get in touch.
+The full raw and processed data remain available in your visit directory at Diamond, which can be accessed using [the normal routes](https://www.diamond.ac.uk/Users/Experiment-at-Diamond/IT-User-Guide/Not-at-DLS/Retrieve-data.html). If you have any questions about the data or anything in the report, please get in touch.
