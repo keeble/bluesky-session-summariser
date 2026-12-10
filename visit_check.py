@@ -608,6 +608,20 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
     def fmt_energy(v):
         return "" if v is None else f"{v:g}"
 
+    def scan_state(r):
+        """Worst of the Collection and Processing pills in the scans table: ok, warn or bad."""
+        if r.exit_status.lower() != "success" or not is_done(r):
+            return "bad"
+        return "warn" if r.report_status != "completed" else "ok"
+
+    def scan_id_chip(r):
+        state = scan_state(r)
+        if state == "ok":
+            return str(r.scan_id)
+        mark = "!" if state == "warn" else "✗"
+        tip = f"collection: {r.exit_status or '—'}; processing: {r.report_status or 'no report'}"
+        return f'<span class="sid {state}" title="{escape(tip)}">{r.scan_id}{mark}</span>'
+
     def spark_cell(r):
         if is_done(r):
             q = Path(r.report_path).parent / "pattern_q.xy"
@@ -661,7 +675,12 @@ def write_html(results: list[ScanResult], out: Path, visit: Path, session: str,
         qmax = sorted({r.qmax_planned for r in scans if r.qmax_planned is not None})
         t = sum(r.time_actual_s or 0 for r in scans)
         ids = [r.scan_id for r in scans]
-        idtxt = ", ".join(map(str, ids)) if len(ids) <= 4 else f"{ids[0]}–{ids[-1]}"
+        if len(ids) <= 4:
+            idtxt = ", ".join(scan_id_chip(r) for r in scans)
+        else:
+            # Range, then any scans that need attention
+            idtxt = f"{ids[0]}–{ids[-1]}" + "".join(
+                " " + scan_id_chip(r) for r in scans if scan_state(r) != "ok")
         sample_rows.append(
             f'<tr><td>{escape(name)}</td>'
             + (f'<td class="num">{fmt_energy(energy)}</td>' if multi_energy else "")
@@ -719,6 +738,8 @@ tr.nopattern td {{ color:var(--muted) }}
 .pill {{ display:inline-block; padding:1px 9px; border-radius:999px; font-size:12px; font-weight:550 }}
 .pill.ok {{ color:var(--ok); background:var(--okbg) }} .pill.bad {{ color:var(--bad); background:var(--badbg) }}
 .pill.warn {{ color:var(--warn); background:var(--warnbg) }}
+.sid {{ padding:0 4px; border-radius:4px; font-weight:600; white-space:nowrap }}
+.sid.warn {{ color:var(--warn); background:var(--warnbg) }} .sid.bad {{ color:var(--bad); background:var(--badbg) }}
 .spark polyline {{ fill:none; stroke:var(--accent); stroke-width:1.3 }}
 .muted {{ color:var(--muted) }} .good-text {{ color:var(--ok) }}
 .toolbar {{ display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:8px }}
