@@ -36,4 +36,6 @@ The `.xy` files are plain two-column text files that most analysis programs can 
 
 Centring and alignment scans are left out of the report and the data folders.
 
-The full raw and processed data remain available in your visit directory at Diamond, which can be accessed using [the normal routes](https://www.diamond.ac.uk/Users/Experiment-at-Diamond/IT-User-Guide/Not-at-DLS/Retrieve-data.html). If you have any questions about the data or anything in the report, please get in touch.
+The full raw and processed data remain available in your visit directory at Diamond, which can be accessed using the normal routes as detailed at https://www.diamond.ac.uk/Users/Experiment-at-Diamond/IT-User-Guide/Not-at-DLS/Retrieve-data.html. 
+
+If you have any questions about the data or anything in the report, please get in touch.
